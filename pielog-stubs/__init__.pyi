@@ -7,6 +7,7 @@ from typing import TypeVar
 _T = TypeVar("_T")
 
 __version__: str
+source_dir: str
 
 def auto_log_trace(fn: Callable[..., _T]) -> Callable[..., _T]: """Decorator: wrap each call of fn in a span named after it, logging entry and exit."""
 def auto_trace(fn: Callable[..., _T]) -> Callable[..., _T]: """Decorator: wrap each call of fn in a span named after it."""

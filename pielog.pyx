@@ -39,6 +39,7 @@ cdef extern from "pielog/_version.h":
     const char* _VERSION "PIELOG_VERSION"
 
 __version__: str = _VERSION.decode("utf-8")
+source_dir: str = os.path.join(os.path.dirname(__file__), "pielog")
 
 cdef class SpanRef:
     """Handle of a span; stable across contexts, invalid once the span is over."""
