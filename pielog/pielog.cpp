@@ -80,7 +80,7 @@ static struct {
     RegionHeader *header;
     int fd;
     std::atomic<Map *> map;
-    pid_t pid, create_pid;
+    pid_t create_pid;
     char name[64];
 } PielogG;
 
@@ -362,18 +362,21 @@ _claim_slot(void)
     PielogCtxG.mine.push_back(s);
 }
 
-/* First use brings the region up, once: two first users must
- * not race the creation. A forked child redoes the setup by
- * hand: the once cannot run twice in a process, and may have
- * been in flight at the fork.
- */
 static pthread_once_t _region_once = PTHREAD_ONCE_INIT;
 
-/* Attach to our creator's region, or create our own.
- */
+static void
+_detach_forked_child(void)
+{
+    _region_once = PTHREAD_ONCE_INIT;
+    PielogCtxG = {};
+    PielogSink.on.store(false);
+    pielog = nullptr;
+}
+
 static void
 _attach_or_create_region(void)
 {
+    pthread_atfork(NULL, NULL, _detach_forked_child);
     const char *name = getenv("PIELOG");
     if (name && *name && _attach_to_region(name)) {
         return;
@@ -384,20 +387,13 @@ _attach_or_create_region(void)
 }
 
 static void
-_ensure_region(void)
+_really_ensure_region(void)
 {
-    if (likely(PielogG.header != NULL)) return;
-    pid_t self = getpid();
-    pid_t was = PielogG.pid;
-    // Stamped before the once: a fork mid-setup must find it,
-    // or the child would wait on the stuck once.
-    PielogG.pid = self;
-    if (was != 0 && was != self) {
-        _attach_or_create_region(); // The fork landed mid-setup: the once is stuck.
-    } else {
-        pthread_once(&_region_once, _attach_or_create_region);
-    }
+    pthread_once(&_region_once, _attach_or_create_region);
 }
+
+#define _ensure_region() \
+    if (unlikely(PielogG.header == NULL)) { _really_ensure_region(); }
 
 /* Return the call table this process runs on: its slots carry
  * it, so every image of the process shares one table and one
@@ -417,44 +413,6 @@ _call_table(void)
         }
     }
     return NULL;
-}
-
-/* fork() left one thread in a fresh process: drop the inherited
- * context and renderer. No slot is claimed: an exec keeps the
- * pid, and its replacement image must not inherit one.
- */
-static void
-_drop_inherited_state(void)
-{
-    PielogCtxG = {};
-    PielogSink.on.store(false);
-}
-
-/* At fork, detach the child: drop the table too -- it re-acquires
- * one the normal way, if it ever wants to log.
- */
-static void
-_detach_forked_child(void)
-{
-    _drop_inherited_state();
-    pielog = nullptr;
-}
-
-/* Ensure the record pool stays ours across a fork: a child must
- * not share its slot with the parent's thread. Only begin and
- * end touch the pool, so only they look -- and pay the getpid.
- */
-static void
-_ensure_pool(void)
-{
-    _ensure_region();
-    pid_t self = getpid();
-    if (likely(PielogG.pid == self)) {
-        return;
-    } else {
-        PielogG.pid = self;
-        _drop_inherited_state();
-    }
 }
 
 const char *
@@ -734,7 +692,7 @@ pielog_pr(pielog_span s, const char *text, size_t len)
 pielog_span
 pielog_begin(pielog_span s, const char *text, size_t len)
 {
-    _ensure_pool();
+    _ensure_region();
     pielog_span ref;
     Record *r = _new_rec(&ref);
     r->parent = s;
@@ -749,7 +707,7 @@ pielog_begin(pielog_span s, const char *text, size_t len)
 pielog_span
 pielog_end(pielog_span s)
 {
-    _ensure_pool();
+    _ensure_region();
     Record *r = _live_rec(s);
     if (!r) {
         return _root();
@@ -871,7 +829,6 @@ static void __attribute__((constructor))
 _at_program_start(void)
 {
     pielog = pielog_get();
-    pthread_atfork(NULL, NULL, _detach_forked_child);
 }
 
 /* -------- -------- -------- -------- -------- -------- -------- --------
